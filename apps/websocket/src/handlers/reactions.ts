@@ -16,8 +16,11 @@ export async function handleAddReaction(ws: Client, { messageId, channelId, emoj
   if (!Types.ObjectId.isValid(messageId)) return sendError(ws, 'Message not found', 'NOT_FOUND');
   const base = { _id: messageId, channelId, isDeleted: false };
 
+  const addToExisting = async () =>
+    (await Message.updateOne({ ...base, 'reactions.emoji': emoji }, { $addToSet: { 'reactions.$.userIds': ws.userId } }, { timestamps: false })).modifiedCount > 0;
+
   // 1) emoji already present → add the user to its set (idempotent).
-  let changed = (await Message.updateOne({ ...base, 'reactions.emoji': emoji }, { $addToSet: { 'reactions.$.userIds': ws.userId } }, { timestamps: false })).modifiedCount > 0;
+  let changed = await addToExisting();
 
   // 2) first use of this emoji on the message → push a new entry (guarded so concurrent first-reactions don't duplicate).
   if (!changed) {
@@ -25,6 +28,9 @@ export async function handleAddReaction(ws: Client, { messageId, channelId, emoj
     if (!exists) {
       changed = (await Message.updateOne({ ...base, 'reactions.emoji': { $ne: emoji }, [`reactions.${MAX_DISTINCT_EMOJI}`]: { $exists: false } }, { $push: { reactions: { emoji, userIds: [ws.userId] } } }, { timestamps: false })).modifiedCount > 0;
     }
+    // Lost a race: another user created this emoji's entry after step 1 (seen by `exists`, or by our guarded push matching
+    // nothing). The entry exists now, so join it. A genuine duplicate, a deleted message or the emoji cap make this a no-op.
+    if (!changed) changed = await addToExisting();
   }
   if (!changed) return; // duplicate or message gone — nothing to tell anyone
 
