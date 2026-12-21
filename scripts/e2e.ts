@@ -222,6 +222,14 @@ async function main() {
   B.send('ADD_REACTION', { channelId: general.id, messageId: msgId, emoji: '👍' });
   check('duplicate reaction is a no-op', await A.never('REACTION_UPDATE'));
 
+  // Regression: several users adding the same *new* emoji at the same instant must all be recorded.
+  for (const c of [A, B, C]) c.send('ADD_REACTION', { channelId: general.id, messageId: msgId, emoji: '🎉' });
+  await sleep(1200);
+  const recent = (await http('GET', `/channels/${general.id}/messages?limit=50`, tok.alice)).body.messages;
+  const party = recent.find((m: any) => m.id === msgId)?.reactions?.filter((r: any) => r.emoji === '🎉') ?? [];
+  check('concurrent first reactions with the same emoji are all kept', party.length === 1 && party[0].userIds.length === 3, party);
+  for (const c of [A, B, C]) c.frames.length = 0;
+
   B.send('SEND_THREAD_REPLY', { channelId: general.id, parentMessageId: msgId, content: 'replying', tempId: 'r1' });
   check('thread reply broadcast', !!(await A.waitFor('THREAD_REPLY', (p) => p.parentMessageId === msgId)));
   const replies = (await http('GET', `/messages/${msgId}/replies`, tok.alice)).body.replies;
